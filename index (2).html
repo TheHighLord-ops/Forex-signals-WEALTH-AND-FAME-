@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forex Signals</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light;--bg:#f2f4f8;--card:#fff;--ink:#131a27;--line:#d8deea;--a:#1d4ed8;--on:#fff;--up:#0a7a45;--dn:#c02632}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d111a;--card:#171d2a;--ink:#e9edf6;--line:#2c3547;--a:#7ea2ff;--on:#0d111a;--up:#45d18a;--dn:#ff6b74}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+input,select,button{font:inherit;width:100%;padding:10px;margin-top:8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{background:var(--a);color:var(--on);font-weight:700}
+.row{display:flex;justify-content:space-between}
+h2{margin:0}
+</style>
+</head>
+<body>
+<main>
+<h1>📈 Forex Signals</h1>
+<div class="card">
+<input id="key" type="password" placeholder="Twelve Data API key">
+<select id="pair" aria-label="Pair"><option value="XAU/USD">XAU/USD (Gold)</option><option value="BTC/USD">BTC/USD (Bitcoin)</option><option>EUR/USD</option><option>GBP/USD</option><option>USD/JPY</option><option>AUD/USD</option><option>USD/CAD</option><option>USD/CHF</option></select>
+<select id="tf" aria-label="Timeframe"><option value="15min">15 minutes</option><option value="1h" selected>1 hour</option><option value="4h">4 hours</option></select>
+<button id="go">Get signal</button>
+</div>
+<div id="out" aria-live="polite"></div>
+<p>Signals come from a simple indicator rule and can lose money. This is not financial advice. Try it on a demo account first.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+try{$('key').value=localStorage.getItem('tdkey')||''}catch(e){}
+const ema=(v,n)=>{let p=v[0];return v.map(x=>p=p+(x-p)*2/(n+1))};
+function indicators(c){
+  const close=c.map(x=>x.c),fast=ema(close,9),slow=ema(close,21);
+  let up=0,dn=0,atr=0;
+  const rsi=[],range=[];
+  c.forEach((x,i)=>{
+    const pc=i?c[i-1].c:x.c,d=x.c-pc;
+    up+=(Math.max(d,0)-up)/14;dn+=(Math.max(-d,0)-dn)/14;
+    atr+=(Math.max(x.h-x.l,Math.abs(x.h-pc),Math.abs(x.l-pc))-atr)/(i<14?i+1:14);
+    rsi.push(up+dn?100*up/(up+dn):50);range.push(atr);
+  });
+  return {fast,slow,rsi,atr:range};
+}
+// +1 buy, -1 sell, 0 wait: only when a setup first appears
+function state(c,k,i){
+  if(k.fast[i]>k.slow[i]&&c[i].c>k.fast[i]&&k.rsi[i]>50&&k.rsi[i]<70)return 1;
+  if(k.fast[i]<k.slow[i]&&c[i].c<k.fast[i]&&k.rsi[i]<50&&k.rsi[i]>30)return -1;
+  return 0;
+}
+function levels(c,k,i,side){const e=c[i].c,r=1.5*k.atr[i];return {e,sl:e-side*r,tp:e+side*2*r}}
+function backtest(c,k){
+  let wins=0,losses=0;
+  for(let i=50;i<c.length-1;i++){
+    const side=state(c,k,i);if(!side||state(c,k,i-1)===side)continue;
+    const L=levels(c,k,i,side);
+    for(let j=i+1;j<c.length;j++){
+      if(side>0?c[j].l<=L.sl:c[j].h>=L.sl){losses++;i=j;break}
+      if(side>0?c[j].h>=L.tp:c[j].l<=L.tp){wins++;i=j;break}
+      if(j===c.length-1)i=j;
+    }
+  }
+  return {wins,losses};
+}
+$('go').onclick=async()=>{
+  const key=$('key').value.trim(),pair=$('pair').value,tf=$('tf').value,out=$('out');
+  if(!key){out.textContent='Enter your API key first.';return}
+  try{localStorage.setItem('tdkey',key)}catch(e){}
+  out.textContent='Loading…';
+  try{
+    const res=await fetch(`https://api.twelvedata.com/time_series?symbol=${pair}&interval=${tf}&outputsize=1000&timezone=UTC&apikey=${encodeURIComponent(key)}`);
+    const j=await res.json();
+    if(!j.values)throw Error(j.message||'No data received');
+    // newest first; drop the candle that is still forming
+    const c=j.values.slice(1).reverse().map(x=>({t:new Date(x.datetime.replace(' ','T')+'Z'),h:+x.high,l:+x.low,c:+x.close}));
+    const k=indicators(c),i=c.length-1,side=state(c,k,i),d=/XAU|BTC/.test(pair)?2:pair.includes('JPY')?3:5;
+    const b=backtest(c,k),n=b.wins+b.losses;
+    const mins={'15min':15,'1h':60,'4h':240}[tf],old=Date.now()-c[i].t>mins*3*60000;
+    let h=old?'<div class="card"><b style="color:var(--dn)">Old data: the market may be closed. Don’t trade on this signal.</b></div>':'';
+    if(!side)h+='<div class="card"><h2>WAIT</h2><p>No clear setup on this pair right now.</p></div>';
+    else{
+      const L=levels(c,k,i,side),fresh=state(c,k,i-1)!==side;
+      h+=`<div class="card"><h2 style="color:var(--${side>0?'up':'dn'})">${side>0?'BUY':'SELL'} ${pair}</h2>`+
+        [['Entry (around)',L.e],['Stop loss',L.sl],['Take profit',L.tp]].map(([a,v])=>`<div class="row"><span>${a}</span><strong>${v.toFixed(d)}</strong></div>`).join('')+
+        `<p>${fresh?'New setup.':'This setup started earlier, so you may be entering late.'}</p></div>`;
+    }
+    h+=`<div class="card"><strong>Past test of this rule</strong><p>${n?`${b.wins} wins and ${b.losses} losses (${Math.round(100*b.wins/n)}% wins). Result: ${2*b.wins-b.losses} times your risk, before spread.`:'Not enough trades to judge.'}</p></div>`;
+    h+=`<small>Last closed candle started ${c[i].t.toLocaleString()}</small>`;
+    out.innerHTML=h;
+  }catch(e){out.textContent='Could not get data: '+e.message}
+};
+</script>
+</body>
+</html>
